@@ -23,7 +23,10 @@ class TestEnvLifecycle:
             {"action": "add_element", "element_type": "text", "content": "Hi"}
         )
         assert obs["step"] == 1
-        assert reward == 0.0
+        # Delta reward shaping: adding an element changes the potential
+        assert isinstance(reward, float)
+        assert "delta" in info
+        assert "potential" in info
         assert not term
         assert not trunc
 
@@ -189,7 +192,8 @@ class TestEnvNewActions:
         gid = groups[0]["group_id"]
         # Move the group
         env.step({"action": "move_group", "element_id": gid, "x": 0, "y": 0})
-        # Children should have shifted
+        # Children should have shifted — first child is at GROUP_PADDING inside group
         a = env.canvas.get_element(id_a)
-        assert a.x == 0
-        assert a.y == 0
+        from marketcanvas.constants import GROUP_PADDING
+        assert a.x == GROUP_PADDING
+        assert a.y == GROUP_PADDING

@@ -60,7 +60,8 @@ class TestLayoutScore:
         c = Canvas()
         c.add_element("shape", x=-100, y=-100, width=50, height=50)
         r = compute_reward(c, "anything")
-        assert r.layout_score <= 0.5
+        assert r.layout_score < 0.7
+        assert r.details["layout"]["in_bounds_ratio"] == 0.0
 
     def test_background_layer_excluded_from_overlap(self):
         c = Canvas()
@@ -108,7 +109,7 @@ class TestTextClipping:
         assert r.details["layout"]["text_clip_ratio"] < 0.6
 
     def test_mixed_clipped_and_unclipped(self):
-        """One clipped, one unclipped → ratio between 0.5 and 0.55."""
+        """One clipped, one unclipped → ratio between 0.4 and 0.6."""
         c = Canvas()
         c.add_element(
             "text", content="OK", font_size=16,
@@ -120,6 +121,74 @@ class TestTextClipping:
         )
         r = compute_reward(c, "anything")
         assert 0.4 < r.details["layout"]["text_clip_ratio"] < 0.6
+
+
+class TestVisualHierarchy:
+    def test_correct_hierarchy(self):
+        """Large headline at top, smaller body below → high score."""
+        c = Canvas()
+        c.add_element("text", content="HEADLINE", font_size=48,
+                       x=200, y=50, width=400, height=60)
+        c.add_element("text", content="Subtitle", font_size=24,
+                       x=250, y=150, width=300, height=40)
+        c.add_element("text", content="Body text here", font_size=16,
+                       x=250, y=220, width=300, height=30)
+        r = compute_reward(c, "anything")
+        assert r.details["layout"]["hierarchy"] >= 0.9
+
+    def test_inverted_hierarchy(self):
+        """Small text at top, huge text at bottom → low score."""
+        c = Canvas()
+        c.add_element("text", content="tiny", font_size=12,
+                       x=350, y=50, width=100, height=20)
+        c.add_element("text", content="HUGE", font_size=64,
+                       x=200, y=450, width=400, height=80)
+        r = compute_reward(c, "anything")
+        assert r.details["layout"]["hierarchy"] < 0.5
+
+
+class TestMargins:
+    def test_good_margins(self):
+        """Content well inside canvas → high margin score."""
+        c = Canvas()
+        c.add_element("shape", x=40, y=40, width=200, height=100)
+        c.add_element("text", content="Hi", font_size=24,
+                       x=40, y=200, width=200, height=40)
+        r = compute_reward(c, "anything")
+        assert r.details["layout"]["margins"] > 0.7
+
+    def test_tight_margins(self):
+        """Content pressed against edges → low margin score."""
+        c = Canvas()
+        c.add_element("shape", x=2, y=2, width=200, height=100)
+        c.add_element("text", content="Edge", font_size=24,
+                       x=2, y=550, width=200, height=40)
+        r = compute_reward(c, "anything")
+        assert r.details["layout"]["margins"] < 0.3
+
+
+class TestAlignmentEdges:
+    def test_aligned_elements(self):
+        """Elements sharing left edge → high alignment score."""
+        c = Canvas()
+        c.add_element("text", content="Title", font_size=36,
+                       x=100, y=50, width=300, height=50)
+        c.add_element("text", content="Body", font_size=18,
+                       x=100, y=120, width=300, height=30)
+        c.add_element("shape", shape_type="button",
+                       x=100, y=200, width=200, height=50)
+        r = compute_reward(c, "anything")
+        assert r.details["layout"]["alignment_edges"] == 1.0
+
+    def test_misaligned_elements(self):
+        """Elements at random x positions → low alignment score."""
+        c = Canvas()
+        c.add_element("text", content="A", font_size=24,
+                       x=50, y=50, width=100, height=30)
+        c.add_element("shape", x=317, y=200, width=150, height=50)
+        c.add_element("image", x=583, y=400, width=120, height=80)
+        r = compute_reward(c, "anything")
+        assert r.details["layout"]["alignment_edges"] < 0.5
 
 
 class TestContrastScore:
@@ -252,12 +321,14 @@ class TestComplexityScore:
         assert r.details["complexity"]["element_count_score"] < 0.5
 
     def test_ideal_count_scores_well(self):
-        """4+ content elements with diverse types → high count score."""
+        """5+ content elements with diverse types → high count score."""
         c = Canvas()
         c.add_element("text", content="Title", font_size=36, x=200, y=50,
                        width=400, height=60)
         c.add_element("text", content="Sub", font_size=18, x=200, y=130,
                        width=400, height=40)
+        c.add_element("text", content="Body", font_size=14, x=200, y=190,
+                       width=400, height=30)
         c.add_element("shape", shape_type="button", x=300, y=250,
                        width=200, height=60, color="#FF0000")
         c.add_element("image", x=300, y=400, width=200, height=150,

@@ -5,6 +5,9 @@ Demonstrates the reward function's behavior across 12 scenarios:
   1–8:   High-level action demos (good design, template, clipping, etc.)
   9–11:  Complexity and edge cases (minimal, rich, empty)
   12:    Low-level computer-use mode (mouse + keyboard actions)
+
+Usage:
+    python demo.py
 """
 
 from __future__ import annotations
@@ -30,8 +33,11 @@ def _run_episode(
     actions: list[dict],
     png_path: str,
     description: str = "",
+    prompt: str = "",
 ) -> None:
     """Run a sequence of actions, print results, save PNG."""
+    if prompt:
+        print(f"  Prompt: {prompt}\n")
     if description:
         print(f"  {description}\n")
 
@@ -44,7 +50,7 @@ def _run_episode(
         if terminated or truncated:
             print(f"\n  {'─' * 60}")
             print(f"  Episode finished! ({'terminated' if terminated else 'truncated'})")
-            print(f"  Final reward: {reward:.4f}")
+            print(f"  Final score: {info.get('potential', 'N/A')}")
 
             bd = info.get("reward_breakdown", {})
             print(f"\n  Reward breakdown:")
@@ -73,7 +79,6 @@ def demo_good_design() -> None:
     )
     env = MarketCanvasEnv()
     env.reset(options={"prompt": prompt})
-    print(f"  Prompt: {prompt}\n")
 
     _run_episode(env, [
         {"action": "add_element", "element_type": "shape",
@@ -96,7 +101,8 @@ def demo_good_design() -> None:
          "color": "#E94560", "border_radius": 12.0, "shadow_color": "#000000",
          "src": SAMPLE_ASSETS["sunset"]},
         {"action": "submit"},
-    ], "demo_1_good.png")
+    ], "demo_1_good.png",
+       prompt=prompt)
 
 
 # ── 2. Template editing ──────────────────────────────────────────────────────
@@ -109,7 +115,6 @@ def demo_template_edit() -> None:
     env = MarketCanvasEnv()
     obs, _ = env.reset(options={"prompt": prompt, "template": "sale_banner"})
 
-    print(f"  Prompt: {prompt}")
     print(f"  Starting elements: {len(obs['semantic']['elements'])}\n")
 
     elems = obs["semantic"]["elements"]
@@ -132,7 +137,8 @@ def demo_template_edit() -> None:
         {"action": "group_elements",
          "element_ids": [headline_id, button_id], "name": "CTA Section"},
         {"action": "submit"},
-    ], "demo_2_template.png")
+    ], "demo_2_template.png",
+       prompt=prompt)
 
 
 # ── 3. Text clipping ─────────────────────────────────────────────────────────
@@ -162,7 +168,8 @@ def demo_text_clipping() -> None:
         {"action": "submit"},
     ], "demo_3_clipping.png",
        description="Text bounding box (150×20) is too small for 48pt bold text.\n"
-                   "  Expect: text_clip_ratio = 0.0, layout score drops.")
+                   "  Expect: text_clip_ratio = 0.0, layout score drops.",
+       prompt=prompt)
 
 
 # ── 4. Poor contrast ─────────────────────────────────────────────────────────
@@ -195,7 +202,8 @@ def demo_poor_contrast() -> None:
         {"action": "submit"},
     ], "demo_4_contrast.png",
        description="White/cream text on light yellow background.\n"
-                   "  Expect: contrast_score = 0.0 (both texts fail WCAG AA).")
+                   "  Expect: contrast_score = 0.0 (both texts fail WCAG AA).",
+       prompt=prompt)
 
 
 # ── 5. Overlapping content ────────────────────────────────────────────────────
@@ -227,7 +235,8 @@ def demo_overlap() -> None:
         {"action": "submit"},
     ], "demo_5_overlap.png",
        description="Three content elements stacked at nearly the same position.\n"
-                   "  Expect: non_overlap_ratio = 0.0 (all pairs overlap).")
+                   "  Expect: non_overlap_ratio = 0.0 (all pairs overlap).",
+       prompt=prompt)
 
 
 # ── 6. Monotone design ───────────────────────────────────────────────────────
@@ -257,7 +266,8 @@ def demo_monotone() -> None:
         {"action": "submit"},
     ], "demo_6_monotone.png",
        description="All elements are shades of gray — no color variety.\n"
-                   "  Expect: colorfulness_score low (CFN near 0).")
+                   "  Expect: colorfulness_score low (CFN near 0).",
+       prompt=prompt)
 
 
 # ── 7. Missing constraints ───────────────────────────────────────────────────
@@ -282,7 +292,8 @@ def demo_missing_constraints() -> None:
     ], "demo_7_missing.png",
        description="Prompt asks for headline, red button, image, and contrast.\n"
                    "  Agent only adds a blue rectangle.\n"
-                   "  Expect: constraint_score very low (most requirements unmet).")
+                   "  Expect: constraint_score very low (most requirements unmet).",
+       prompt=prompt)
 
 
 # ── 8. Grid-aligned layout ───────────────────────────────────────────────────
@@ -323,7 +334,8 @@ def demo_grid_aligned() -> None:
         {"action": "submit"},
     ], "demo_8_grid.png",
        description="All elements placed at multiples of 20px with uniform spacing.\n"
-                   "  Expect: grid snap_ratio = 1.0 and high spacing_consistency.")
+                   "  Expect: grid snap_ratio = 1.0 and high spacing_consistency.",
+       prompt=prompt)
 
 
 # ── 9. Minimal design (complexity penalty) ────────────────────────────────────
@@ -347,7 +359,8 @@ def demo_minimal() -> None:
     ], "demo_9_minimal.png",
        description="Single text element on blank white canvas. Satisfies the\n"
                    "  constraint, but complexity is very low (1 element, 1 type,\n"
-                   "  tiny coverage). This is the exploit we want to prevent.")
+                   "  tiny coverage). This is the exploit we want to prevent.",
+       prompt=prompt)
 
 
 # ── 10. Rich design (complexity rewarded) ─────────────────────────────────────
@@ -402,7 +415,8 @@ def demo_rich() -> None:
     ], "demo_10_rich.png",
        description="7 content elements (3 text, 2 shape, 1 image + accent),\n"
                    "  good coverage, all 3 element types present.\n"
-                   "  Expect: complexity_score close to 1.0.")
+                   "  Expect: complexity_score close to 1.0.",
+       prompt=prompt)
 
 
 # ── 11. Empty canvas ──────────────────────────────────────────────────────────
@@ -419,7 +433,8 @@ def demo_empty() -> None:
         {"action": "submit"},
     ], "demo_11_empty.png",
        description="Submit immediately with no actions at all.\n"
-                   "  Expect: constraint=0.0, complexity=0.0, very negative reward.")
+                   "  Expect: constraint=0.0, complexity=0.0, very negative reward.",
+       prompt=prompt)
 
 
 # ── 12. Low-level (computer-use) mode ─────────────────────────────────────────
@@ -481,7 +496,7 @@ def demo_low_level() -> None:
         if terminated or truncated:
             print(f"\n  {'─' * 60}")
             print(f"  Episode finished! ({'terminated' if terminated else 'truncated'})")
-            print(f"  Final reward: {reward:.4f}")
+            print(f"  Final score: {info.get('potential', 'N/A')}")
 
             bd = info.get("reward_breakdown", {})
             print(f"\n  Reward breakdown:")
@@ -501,6 +516,148 @@ def demo_low_level() -> None:
     print(f"\n  Saved: demo_12_lowlevel.png (composite), demo_12_canvas.png (canvas only)")
 
 
+# ══════════════════════════════════════════════════════════════════════════════
+#  REWARD IMPROVEMENT DEMOS (13–18)
+#  These demonstrate the specific exploits that the reward improvements block.
+# ══════════════════════════════════════════════════════════════════════════════
+
+
+# ── 13. Delta reward shaping ──────────────────────────────────────────────────
+
+
+def demo_delta_shaping() -> None:
+    _print_header("Demo 13: Delta Reward Shaping (step-by-step signal)")
+
+    prompt = "Create a banner with a headline and a CTA button"
+    env = MarketCanvasEnv()
+    env.reset(options={"prompt": prompt})
+
+    print(f"  Prompt: {prompt}")
+    print(f"  Each step shows the delta improvement + step penalty.\n")
+
+    actions = [
+        {"action": "add_element", "element_type": "shape",
+         "x": 0, "y": 0, "width": 800, "height": 600,
+         "color": "#1A1A2E", "shape_type": "rectangle"},
+        {"action": "add_element", "element_type": "text",
+         "content": "SALE", "x": 200, "y": 140, "width": 400, "height": 60,
+         "font_size": 48, "text_color": "#FFFFFF",
+         "font_family": "display", "font_weight": "bold", "text_align": "center"},
+        {"action": "add_element", "element_type": "shape",
+         "shape_type": "button", "x": 300, "y": 340,
+         "width": 200, "height": 60, "color": "#FFD700",
+         "label": "SHOP NOW", "label_color": "#000000", "border_radius": 8.0},
+        # A no-op move that wastes a step — should show negative reward (penalty only)
+        {"action": "move_element", "element_id": "__nonexistent__", "x": 0, "y": 0},
+        {"action": "submit"},
+    ]
+
+    for i, action in enumerate(actions):
+        obs, reward, terminated, truncated, info = env.step(action)
+        delta = info.get("delta", 0)
+        potential = info.get("potential", "?")
+        action_name = action["action"]
+        print(f"  Step {i+1}: {action_name:20s} reward={reward:+.4f} "
+              f"(delta={delta:+.4f}, penalty=-0.01) potential={potential}")
+
+        if terminated:
+            print(f"\n  Key insight: each productive action gets positive reward,")
+            print(f"  wasted actions get negative reward (penalty only).")
+    save_png(env.canvas, "demo_13_delta.png")
+    print(f"\n  Saved: demo_13_delta.png")
+
+
+# ── 14. Rainbow palette exploit ───────────────────────────────────────────────
+
+
+def demo_rainbow() -> None:
+    _print_header("Demo 16: Palette Constraint (blocks rainbow CFN exploit)")
+
+    prompt = "Create a banner with a headline"
+    env = MarketCanvasEnv()
+    env.reset(options={"prompt": prompt})
+
+    print(f"  Prompt: {prompt}")
+    print(f"  Adding 10 different-colored rectangles to inflate CFN.")
+    print(f"  Old: high colorfulness score (exploit!).")
+    print(f"  New: palette penalty for >6 distinct colors.\n")
+
+    rainbow = [
+        "#FF0000", "#FF7700", "#FFFF00", "#00FF00", "#0077FF",
+        "#0000FF", "#8800FF", "#FF00FF", "#00FFFF", "#FF0077",
+    ]
+    actions = []
+    for i, color in enumerate(rainbow):
+        actions.append({
+            "action": "add_element", "element_type": "shape",
+            "x": 40 + i * 72, "y": 200, "width": 60, "height": 200,
+            "color": color, "shape_type": "rectangle",
+        })
+    actions.append({"action": "add_element", "element_type": "text",
+                    "content": "RAINBOW", "x": 250, "y": 100,
+                    "width": 300, "height": 60, "font_size": 48,
+                    "text_color": "#000000", "font_family": "display"})
+    actions.append({"action": "submit"})
+
+    for i, action in enumerate(actions):
+        obs, reward, terminated, truncated, info = env.step(action)
+        if terminated:
+            bd = info.get("reward_breakdown", {})
+            cf = bd.get("details", {}).get("colorfulness", {})
+            print(f"  CFN metric: {cf.get('cfn', '?')}")
+            print(f"  Palette colors: {cf.get('palette_colors', '?')} (max: {cf.get('max_palette', '?')})")
+            print(f"  Palette penalty: {cf.get('palette_score', '?')}")
+            print(f"  Colorfulness score: {bd.get('colorfulness', '?')}")
+            print(f"  Final score: {info.get('potential', '?')}")
+    save_png(env.canvas, "demo_14_rainbow.png")
+    print(f"\n  Saved: demo_14_rainbow.png")
+
+
+# ── 15. Center of mass vs naive centering ─────────────────────────────────────
+
+
+def demo_center_of_mass() -> None:
+    _print_header("Demo 17: Center of Mass (lopsided layout penalty)")
+
+    prompt = "Create a banner with a headline"
+    env = MarketCanvasEnv()
+    env.reset(options={"prompt": prompt})
+
+    print(f"  Prompt: {prompt}")
+    print(f"  All elements crammed into the top-left corner.")
+    print(f"  Old centering: each element's center averaged → moderate score.")
+    print(f"  New CoM: area-weighted center of mass is far from canvas center.\n")
+
+    actions = [
+        {"action": "add_element", "element_type": "shape",
+         "x": 0, "y": 0, "width": 300, "height": 200,
+         "color": "#2B2B2B", "shape_type": "rectangle"},
+        {"action": "add_element", "element_type": "text",
+         "content": "CORNER", "x": 20, "y": 30, "width": 260, "height": 60,
+         "font_size": 40, "text_color": "#FFFFFF",
+         "font_family": "display", "font_weight": "bold"},
+        {"action": "add_element", "element_type": "shape",
+         "shape_type": "button", "x": 20, "y": 120,
+         "width": 160, "height": 50, "color": "#FF4444",
+         "label": "CLICK", "label_color": "#FFFFFF"},
+        {"action": "submit"},
+    ]
+
+    for i, action in enumerate(actions):
+        obs, reward, terminated, truncated, info = env.step(action)
+        if terminated:
+            bd = info.get("reward_breakdown", {})
+            layout = bd.get("details", {}).get("layout", {})
+            print(f"  Balance (CoM): {layout.get('balance', '?')}")
+            print(f"  (1.0 = centered, 0.0 = extreme corner)")
+            print(f"  Layout score: {bd.get('layout', '?')}")
+            print(f"  Final score: {info.get('potential', '?')}")
+    save_png(env.canvas, "demo_15_com.png")
+    print(f"\n  Saved: demo_15_com.png")
+
+
+
+
 # ── Summary & main ────────────────────────────────────────────────────────────
 
 
@@ -518,6 +675,9 @@ def main() -> None:
         ("demo_10_rich.png", demo_rich),
         ("demo_11_empty.png", demo_empty),
         ("demo_12_lowlevel.png", demo_low_level),
+        ("demo_13_delta.png", demo_delta_shaping),
+        ("demo_14_rainbow.png", demo_rainbow),
+        ("demo_15_com.png", demo_center_of_mass),
     ]
     for _, fn in demos:
         fn()

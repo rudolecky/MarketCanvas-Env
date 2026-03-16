@@ -65,10 +65,24 @@ CRITICAL_PENALTY_EXPONENT: float = 2.0
 # Scores above the threshold are not penalised.
 CRITICAL_FAILURE_THRESHOLD: float = 0.4
 
-# Power curve applied to raw [0,1] score before mapping to [-1,1].
-# Exponent > 1 compresses mediocre scores toward 0, requiring excellence
-# for positive rewards.  1.0 = linear (no compression).
-REWARD_CURVE_EXPONENT: float = 1.8
+# Sigmoid reward curve: maps raw [0,1] → [0,1] with a tunable midpoint
+# and steepness.  Unlike a power curve, sigmoid preserves gradient signal
+# at both ends rather than crushing low scores to flat zero.
+#   sigmoid(x) = 1 / (1 + exp(-k * (x - midpoint)))
+# Normalised so sigmoid(0)→0 and sigmoid(1)→1.
+SIGMOID_STEEPNESS: float = 10.0
+SIGMOID_MIDPOINT: float = 0.5
+
+# Step penalty: small cost per action to discourage spamming.
+STEP_PENALTY: float = 0.01
+
+# Minimum element area (px²) to count in complexity scoring.
+# Prevents inflating element_count with tiny invisible elements.
+MIN_ELEMENT_AREA: float = 400.0  # 20×20 px
+
+# Maximum distinct colours before palette penalty kicks in.
+# Discourages chaotic rainbow layouts from exploiting CFN.
+MAX_PALETTE_COLORS: int = 6
 
 # Minimum font size to qualify as a "headline"
 HEADLINE_MIN_FONT_SIZE: int = 20
@@ -103,8 +117,21 @@ COLOR_NAME_EXEMPLARS: dict[str, list[str]] = {
 # ── Grid / snap scoring ──────────────────────────────────────────────────────
 
 GRID_CELL_SIZE: int = 20  # virtual grid cell size in pixels
-GRID_SNAP_TOLERANCE: float = 10.0  # px — how close to a grid line counts as "snapped"
+GRID_SNAP_TOLERANCE: float = 3.0  # px — how close to a grid line counts as "snapped"
 SPACING_TOLERANCE: float = 15.0  # px — how close spacing must be to count as "consistent"
+
+# ── Layout refinements ────────────────────────────────────────────────────────
+
+# Whitespace / margins: minimum edge padding for professional look
+MARGIN_IDEAL: float = 30.0   # px — ideal minimum distance from content to canvas edge
+MARGIN_MIN: float = 10.0     # px — below this is definitely too tight
+
+# Alignment edges: tolerance for two elements to be considered "aligned"
+ALIGNMENT_TOLERANCE: float = 5.0  # px
+
+# Visual hierarchy: how much of the canvas height counts as "top zone"
+# for headline prominence detection
+HIERARCHY_TOP_ZONE_FRACTION: float = 0.4
 
 # ── Colorfulness (Hasler & Süsstrunk) ─────────────────────────────────────────
 
@@ -119,7 +146,7 @@ CFN_TAPER: float = 25.0
 
 # Element count scoring: ramp from 0 at 0-1 elements to 1.0 at ELEMENT_COUNT_IDEAL.
 # Stays at 1.0 up to ELEMENT_COUNT_MAX, then tapers back down to penalise clutter.
-ELEMENT_COUNT_IDEAL: int = 4   # full score at this many content elements
+ELEMENT_COUNT_IDEAL: int = 5   # full score at this many content elements
 ELEMENT_COUNT_MAX: int = 10    # start penalising above this
 ELEMENT_COUNT_CLUTTER: int = 18  # score reaches 0 at this many
 
@@ -147,6 +174,7 @@ SHAPE_LABEL_FONT_SIZE: int = 16
 GROUP_OUTLINE_COLOR: str = "#4A90D9"
 GROUP_OUTLINE_WIDTH: int = 1
 GROUP_OUTLINE_DASH: int = 6  # dash length (rendered as dotted rect)
+GROUP_PADDING: float = 12.0  # px of inner padding around children
 
 FONT_FAMILY_MAP: dict[str, str] = {
     "sans": "DejaVuSans.ttf",

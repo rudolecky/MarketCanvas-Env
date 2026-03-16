@@ -18,7 +18,7 @@ import numpy as np
 from PIL import Image
 
 from .canvas import Canvas
-from .constants import CANVAS_WIDTH, CANVAS_HEIGHT, DEFAULT_MAX_STEPS, TOOLBAR_HEIGHT
+from .constants import CANVAS_WIDTH, CANVAS_HEIGHT, DEFAULT_MAX_STEPS, TOOLBAR_HEIGHT, STEP_PENALTY
 from .state import get_semantic_state, get_visual_state
 from .actions import dispatch, VALID_ACTIONS, ActionResult
 from .low_level import dispatch_low_level, LowLevelResult, VALID_LOW_LEVEL_ACTIONS
@@ -37,6 +37,12 @@ class MarketCanvasEnv(gym.Env):
         "high_level" — semantic dict actions (add_element, move, etc.).
         "low_level"  — computer-use actions (mouse_move, click, drag, type)
                        with a rendered toolbar UI.
+
+    Reward shaping: the reward function outputs a continuous quality
+    score (potential).  At each step, the agent receives the delta
+    improvement (Φ(s') - Φ(s)) minus a small step penalty.  This is
+    potential-based reward shaping (Ng et al., 1999) — it preserves
+    the optimal policy while providing dense learning signal.
 
     The episode ends when the agent issues a "submit" action (high-level)
     or clicks the Submit button (low-level), or the step limit is reached.
@@ -68,6 +74,7 @@ class MarketCanvasEnv(gym.Env):
         self._done: bool = False
         self._last_reward: RewardBreakdown | None = None
         self._ui_state: UIState = UIState()
+        self._prev_potential: float = 0.0  # for delta reward shaping
 
     # ── Gym interface ─────────────────────────────────────────────────────
 
@@ -102,6 +109,8 @@ class MarketCanvasEnv(gym.Env):
         self._done = False
         self._last_reward = None
         self._ui_state = UIState()
+        # Compute initial potential for delta reward shaping
+        self._prev_potential = compute_reward(self._canvas, self._prompt).total
         return self._obs(), {}
 
     def step(self, action: dict[str, Any]) -> tuple[dict, float, bool, bool, dict]:
@@ -142,11 +151,8 @@ class MarketCanvasEnv(gym.Env):
         truncated = self._step >= self.max_steps and not terminated
         self._done = terminated or truncated
 
-        reward = 0.0
         info: dict[str, Any] = {"action_result": result.message}
-        if self._done:
-            self._compute_terminal_reward(info)
-            reward = self._last_reward.total
+        reward = self._compute_shaped_reward(info)
 
         return self._obs(), reward, terminated, truncated, info
 
@@ -161,31 +167,48 @@ class MarketCanvasEnv(gym.Env):
         truncated = self._step >= self.max_steps and not terminated
         self._done = terminated or truncated
 
-        reward = 0.0
         info: dict[str, Any] = {
             "action_result": result.message,
             "semantic_action": result.semantic_action,
         }
-        if self._done:
-            self._compute_terminal_reward(info)
-            reward = self._last_reward.total
+        reward = self._compute_shaped_reward(info)
 
         return self._obs(), reward, terminated, truncated, info
 
     # ── Shared helpers ────────────────────────────────────────────────────
 
-    def _compute_terminal_reward(self, info: dict) -> None:
+    def _compute_shaped_reward(self, info: dict) -> float:
+        """Compute delta reward: Φ(s') - Φ(s) - step_penalty.
+
+        Potential-based reward shaping (Ng et al., 1999).  The reward
+        function is computed after every action, and the agent receives
+        the improvement delta minus a small step cost.  This provides
+        dense learning signal while preserving the optimal policy.
+
+        At terminal steps, the full reward breakdown is included in info.
+        """
         breakdown = compute_reward(self._canvas, self._prompt)
+        current_potential = breakdown.total
+        delta = current_potential - self._prev_potential
+        reward = delta - STEP_PENALTY
+        self._prev_potential = current_potential
         self._last_reward = breakdown
-        info["reward_breakdown"] = {
-            "constraint": breakdown.constraint_score,
-            "layout": breakdown.layout_score,
-            "contrast": breakdown.contrast_score,
-            "grid": breakdown.grid_score,
-            "colorfulness": breakdown.colorfulness_score,
-            "complexity": breakdown.complexity_score,
-            "details": breakdown.details,
-        }
+
+        info["potential"] = round(current_potential, 4)
+        info["delta"] = round(delta, 4)
+
+        if self._done:
+            info["reward_breakdown"] = {
+                "constraint": breakdown.constraint_score,
+                "layout": breakdown.layout_score,
+                "contrast": breakdown.contrast_score,
+                "grid": breakdown.grid_score,
+                "colorfulness": breakdown.colorfulness_score,
+                "complexity": breakdown.complexity_score,
+                "details": breakdown.details,
+            }
+
+        return reward
 
     def _obs(self) -> dict:
         obs = {

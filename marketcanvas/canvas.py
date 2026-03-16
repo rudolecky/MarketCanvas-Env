@@ -133,7 +133,8 @@ class Canvas:
         return group
 
     def _recompute_group_bounds(self, group: GroupElement) -> None:
-        """Set the group's (x, y, width, height) to the bounding box of its children."""
+        """Set the group's (x, y, width, height) to the bounding box of its children plus padding."""
+        from .constants import GROUP_PADDING
         if not group.children:
             return
         xs, ys, x2s, y2s = [], [], [], []
@@ -146,10 +147,10 @@ class Canvas:
             x2s.append(c.x + c.width)
             y2s.append(c.y + c.height)
         if xs:
-            group.x = min(xs)
-            group.y = min(ys)
-            group.width = max(x2s) - group.x
-            group.height = max(y2s) - group.y
+            group.x = min(xs) - GROUP_PADDING
+            group.y = min(ys) - GROUP_PADDING
+            group.width = max(x2s) - min(xs) + 2 * GROUP_PADDING
+            group.height = max(y2s) - min(ys) + 2 * GROUP_PADDING
 
     # ── Queries ───────────────────────────────────────────────────────────
 

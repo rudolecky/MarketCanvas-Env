@@ -67,6 +67,14 @@ def _step_result(obs, reward, terminated, truncated, info) -> str:
     return json.dumps(result, indent=2)
 
 
+def _safe_step(env, action) -> str:
+    """Call env.step() with error handling."""
+    try:
+        return _step_result(*env.step(action))
+    except RuntimeError as e:
+        return json.dumps({"error": str(e)})
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 #  SESSION MANAGEMENT
 # ══════════════════════════════════════════════════════════════════════════════
@@ -236,7 +244,7 @@ def add_text(
         "font_family": font_family, "font_weight": font_weight,
         "text_align": text_align,
     }
-    return _step_result(*env.step(action))
+    return _safe_step(env, action)
 
 
 @mcp.tool()
@@ -271,7 +279,7 @@ def add_shape(
         "label": label, "label_color": label_color,
         "border_radius": border_radius,
     }
-    return _step_result(*env.step(action))
+    return _safe_step(env, action)
 
 
 @mcp.tool()
@@ -300,7 +308,7 @@ def add_image(
         "x": x, "y": y, "width": width, "height": height,
         "color": color, "border_radius": border_radius,
     }
-    return _step_result(*env.step(action))
+    return _safe_step(env, action)
 
 
 @mcp.tool()
@@ -313,9 +321,9 @@ def move_element(element_id: str, x: float, y: float) -> str:
     x, y : float    — New top-left position.
     """
     env = _ensure_env()
-    return _step_result(*env.step({
+    return _safe_step(env, {
         "action": "move_element", "element_id": element_id, "x": x, "y": y,
-    }))
+    })
 
 
 @mcp.tool()
@@ -328,10 +336,10 @@ def resize_element(element_id: str, width: float, height: float) -> str:
     width, height : float — New dimensions.
     """
     env = _ensure_env()
-    return _step_result(*env.step({
+    return _safe_step(env, {
         "action": "resize_element", "element_id": element_id,
         "width": width, "height": height,
-    }))
+    })
 
 
 @mcp.tool()
@@ -354,7 +362,7 @@ def change_color(
         action["color"] = color
     if text_color:
         action["text_color"] = text_color
-    return _step_result(*env.step(action))
+    return _safe_step(env, action)
 
 
 @mcp.tool()
@@ -389,7 +397,7 @@ def change_text(
         action["font_weight"] = font_weight
     if text_align:
         action["text_align"] = text_align
-    return _step_result(*env.step(action))
+    return _safe_step(env, action)
 
 
 @mcp.tool()
@@ -401,9 +409,9 @@ def remove_element(element_id: str) -> str:
     element_id : str — ID of the element to remove.
     """
     env = _ensure_env()
-    return _step_result(*env.step({
+    return _safe_step(env, {
         "action": "remove_element", "element_id": element_id,
-    }))
+    })
 
 
 @mcp.tool()
@@ -416,9 +424,9 @@ def group_elements(element_ids: list[str], name: str = "") -> str:
     name : str — Optional label for the group.
     """
     env = _ensure_env()
-    return _step_result(*env.step({
+    return _safe_step(env, {
         "action": "group_elements", "element_ids": element_ids, "name": name,
-    }))
+    })
 
 
 @mcp.tool()
@@ -429,7 +437,7 @@ def submit_design() -> str:
     all six scoring dimensions.
     """
     env = _ensure_env()
-    return _step_result(*env.step({"action": "submit"}))
+    return _safe_step(env, {"action": "submit"})
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -450,7 +458,27 @@ def mouse_move(x: int, y: int) -> str:
     y : int — Vertical pixel position (0 = top of toolbar, 48+ = canvas).
     """
     env = _ensure_env("low_level")
-    return _step_result(*env.step({"action": "mouse_move", "x": x, "y": y}))
+    return _safe_step(env, {"action": "mouse_move", "x": x, "y": y})
+
+
+def _safe_ll_step(env, action) -> str:
+    """Call env.step() for low-level tools with error handling and ui_state."""
+    try:
+        obs, reward, terminated, truncated, info = env.step(action)
+        result = {
+            "action_result": info.get("action_result", ""),
+            "semantic_action": info.get("semantic_action", ""),
+            "reward": reward,
+            "terminated": terminated,
+            "truncated": truncated,
+            "step": obs["step"],
+            "ui_state": obs.get("ui_state", {}),
+        }
+        if terminated or truncated:
+            result["reward_breakdown"] = info.get("reward_breakdown")
+        return json.dumps(result, indent=2)
+    except RuntimeError as e:
+        return json.dumps({"error": str(e)})
 
 
 @mcp.tool()
@@ -465,19 +493,7 @@ def mouse_click() -> str:
     - Submit button: ends the episode and returns the reward
     """
     env = _ensure_env("low_level")
-    obs, reward, terminated, truncated, info = env.step({"action": "mouse_click"})
-    result = {
-        "action_result": info.get("action_result", ""),
-        "semantic_action": info.get("semantic_action", ""),
-        "reward": reward,
-        "terminated": terminated,
-        "truncated": truncated,
-        "step": obs["step"],
-        "ui_state": obs.get("ui_state", {}),
-    }
-    if terminated or truncated:
-        result["reward_breakdown"] = info.get("reward_breakdown")
-    return json.dumps(result, indent=2)
+    return _safe_ll_step(env, {"action": "mouse_click"})
 
 
 @mcp.tool()
@@ -493,22 +509,11 @@ def mouse_drag(start_x: int, start_y: int, end_x: int, end_y: int) -> str:
     end_x, end_y : int     — Ending pixel position.
     """
     env = _ensure_env("low_level")
-    obs, reward, terminated, truncated, info = env.step({
+    return _safe_ll_step(env, {
         "action": "mouse_drag",
         "start_x": start_x, "start_y": start_y,
         "end_x": end_x, "end_y": end_y,
     })
-    result = {
-        "action_result": info.get("action_result", ""),
-        "semantic_action": info.get("semantic_action", ""),
-        "reward": reward,
-        "terminated": terminated,
-        "truncated": truncated,
-        "step": obs["step"],
-    }
-    if terminated or truncated:
-        result["reward_breakdown"] = info.get("reward_breakdown")
-    return json.dumps(result, indent=2)
 
 
 @mcp.tool()
@@ -524,20 +529,7 @@ def keyboard_type(text: str) -> str:
     text : str — The text to type.
     """
     env = _ensure_env("low_level")
-    obs, reward, terminated, truncated, info = env.step({
-        "action": "keyboard_type", "text": text,
-    })
-    result = {
-        "action_result": info.get("action_result", ""),
-        "semantic_action": info.get("semantic_action", ""),
-        "reward": reward,
-        "terminated": terminated,
-        "truncated": truncated,
-        "step": obs["step"],
-    }
-    if terminated or truncated:
-        result["reward_breakdown"] = info.get("reward_breakdown")
-    return json.dumps(result, indent=2)
+    return _safe_ll_step(env, {"action": "keyboard_type", "text": text})
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────

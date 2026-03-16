@@ -175,10 +175,12 @@ class TestGrouping:
         a = c.add_element("shape", x=100, y=100, width=50, height=50)
         b = c.add_element("shape", x=200, y=200, width=50, height=50)
         group = c.group_elements([a.id, b.id])
-        assert group.x == 100
-        assert group.y == 100
-        assert group.width == 150
-        assert group.height == 150
+        # Group bounds include 12px padding around children
+        from marketcanvas.constants import GROUP_PADDING
+        assert group.x == 100 - GROUP_PADDING
+        assert group.y == 100 - GROUP_PADDING
+        assert group.width == 150 + 2 * GROUP_PADDING
+        assert group.height == 150 + 2 * GROUP_PADDING
 
     def test_move_group(self):
         c = Canvas()
@@ -186,11 +188,12 @@ class TestGrouping:
         b = c.add_element("shape", x=200, y=200, width=50, height=50)
         group = c.group_elements([a.id, b.id])
         c.move_group(group.id, 0, 0)
-        # Both children should shift by (-100, -100)
-        assert a.x == 0
-        assert a.y == 0
-        assert b.x == 100
-        assert b.y == 100
+        # Group padding means first child starts at GROUP_PADDING inside
+        from marketcanvas.constants import GROUP_PADDING
+        assert a.x == GROUP_PADDING
+        assert a.y == GROUP_PADDING
+        assert b.x == 100 + GROUP_PADDING
+        assert b.y == 100 + GROUP_PADDING
 
     def test_ungroup(self):
         c = Canvas()

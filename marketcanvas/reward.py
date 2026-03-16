@@ -21,6 +21,7 @@ import numpy as np
 
 from .canvas import Canvas
 from .constants import (
+    ALIGNMENT_TOLERANCE,
     BACKGROUND_LAYER_AREA_THRESHOLD,
     CFN_HIGH,
     CFN_LOW,
@@ -31,7 +32,6 @@ from .constants import (
     COVERAGE_LOW,
     CRITICAL_PENALTY_EXPONENT,
     CRITICAL_FAILURE_THRESHOLD,
-    REWARD_CURVE_EXPONENT,
     ELEMENT_COUNT_CLUTTER,
     ELEMENT_COUNT_IDEAL,
     ELEMENT_COUNT_MAX,
@@ -39,9 +39,17 @@ from .constants import (
     GRID_CELL_SIZE,
     GRID_SNAP_TOLERANCE,
     HEADLINE_MIN_FONT_SIZE,
+    HIERARCHY_TOP_ZONE_FRACTION,
+    MARGIN_IDEAL,
+    MARGIN_MIN,
+    MAX_PALETTE_COLORS,
+    MIN_ELEMENT_AREA,
     NEUTRAL_SCORE,
     REWARD_WEIGHTS,
+    SIGMOID_MIDPOINT,
+    SIGMOID_STEEPNESS,
     SPACING_TOLERANCE,
+    STEP_PENALTY,
     WCAG_CONTRAST_LARGE,
     WCAG_CONTRAST_NORMAL,
     WCAG_LARGE_TEXT_FONT_SIZE,
@@ -72,6 +80,22 @@ class RewardBreakdown:
     details: dict  # per-sub-score explanations
 
 
+def _sigmoid_map(x: float) -> float:
+    """Map raw [0,1] score through a normalised sigmoid curve.
+
+    Unlike a power curve, sigmoid preserves gradient signal at both
+    ends — low scores still get meaningful gradient, and high scores
+    don't saturate as aggressively.
+    """
+    k = SIGMOID_STEEPNESS
+    m = SIGMOID_MIDPOINT
+    # Raw sigmoid
+    s = lambda v: 1.0 / (1.0 + math.exp(-k * (v - m)))
+    # Normalise so s(0)→0 and s(1)→1
+    s0, s1 = s(0), s(1)
+    return (s(x) - s0) / (s1 - s0)
+
+
 def compute_reward(
     canvas: Canvas,
     target_prompt: str,
@@ -95,19 +119,26 @@ def compute_reward(
     details: dict = {}
     w_c, w_l, w_ct, w_g, w_cf, w_cx = weights
 
+    # Render once for all scorers that need pixel data (contrast, colorfulness).
+    rendered = None
+    if w_ct > 0 or w_cf > 0:
+        has_real_images = any(
+            isinstance(e, ImageElement) and e.src for e in canvas.elements
+        )
+        if has_real_images or w_cf > 0:
+            from .render import render_to_image
+            rendered = render_to_image(canvas)
+
     cs = _constraint_score(canvas, target_prompt, details) if w_c > 0 else 0.0
     ls = _layout_score(canvas, details) if w_l > 0 else 0.0
-    ct = _contrast_score(canvas, details) if w_ct > 0 else 0.0
+    ct = _contrast_score(canvas, details, rendered) if w_ct > 0 else 0.0
     gs = _grid_score(canvas, details) if w_g > 0 else 0.0
-    cf = _colorfulness_score(canvas, details) if w_cf > 0 else 0.0
+    cf = _colorfulness_score(canvas, details, rendered) if w_cf > 0 else 0.0
     cx = _complexity_score(canvas, details) if w_cx > 0 else 0.0
 
     raw = w_c * cs + w_l * ls + w_ct * ct + w_g * gs + w_cf * cf + w_cx * cx
 
-    # Critical failure multiplier: structural failures (missing constraints,
-    # broken layout, unreadable contrast) drag the total toward -1.
-    # Only scores below CRITICAL_FAILURE_THRESHOLD trigger a penalty;
-    # moderate scores (0.4–1.0) pass through unpunished.
+    # Critical failure multiplier: structural failures drag total toward -1.
     critical_scores = [s for s, w in zip(
         [cs, ls, ct], [w_c, w_l, w_ct]
     ) if w > 0]
@@ -117,11 +148,11 @@ def compute_reward(
             penalty = (critical_min / CRITICAL_FAILURE_THRESHOLD) ** CRITICAL_PENALTY_EXPONENT
             raw *= penalty
 
-    # Power curve: compress mediocre raw scores toward 0 so that only
-    # genuinely good designs achieve positive final rewards.
-    raw = raw ** REWARD_CURVE_EXPONENT
+    # Sigmoid curve: preserves gradient signal at both ends.
+    raw = _sigmoid_map(raw)
 
     total = 2.0 * raw - 1.0  # map to [-1, 1]
+    total = max(-1.0, min(1.0, total))  # clamp against FP drift
 
     return RewardBreakdown(
         constraint_score=round(cs, 4),
@@ -239,16 +270,24 @@ def _layout_score(canvas: Canvas, details: dict) -> float:
         overlap_ratio = 1.0
     # Note: overlap_ratio is applied multiplicatively below, not added here.
 
-    # c) Horizontal centering reward (content elements only)
-    elems_for_centering = elements if elements else all_elements
+    # c) Center of mass balance (content elements only)
+    #    Instead of rewarding centering everything on the midline, compute
+    #    the area-weighted center of mass and reward it being near canvas center.
+    #    This allows intentional asymmetric layouts while penalising
+    #    lopsided designs.
+    elems_for_balance = elements if elements else all_elements
     canvas_cx = canvas.width / 2
-    max_dist = canvas.width / 2
-    avg_offset = (
-        sum(abs(e.center()[0] - canvas_cx) for e in elems_for_centering)
-        / len(elems_for_centering)
-    )
-    centering = 1.0 - min(avg_offset / max_dist, 1.0)
-    sub_scores.append(centering)
+    canvas_cy = canvas.height / 2
+    total_area = sum(e.width * e.height for e in elems_for_balance)
+    if total_area > 0:
+        com_x = sum(e.center()[0] * e.width * e.height for e in elems_for_balance) / total_area
+        com_y = sum(e.center()[1] * e.width * e.height for e in elems_for_balance) / total_area
+        max_dist = math.sqrt(canvas_cx**2 + canvas_cy**2)
+        com_dist = math.sqrt((com_x - canvas_cx)**2 + (com_y - canvas_cy)**2)
+        balance = 1.0 - min(com_dist / max_dist, 1.0)
+    else:
+        balance = 0.5
+    sub_scores.append(balance)
 
     # d) Text clipping — penalize text whose rendered pixels overflow
     #    the element bounding box or extend beyond the canvas.
@@ -285,17 +324,35 @@ def _layout_score(canvas: Canvas, details: dict) -> float:
         clip_details = []
     sub_scores.append(text_clip_ratio)
 
+    # e) Visual hierarchy — do text elements follow a clear size ordering?
+    #    Largest text should be near the top; sizes should generally
+    #    decrease or stay equal as y increases.
+    hierarchy_score = _visual_hierarchy(text_elems, canvas)
+    sub_scores.append(hierarchy_score)
+
+    # f) Whitespace / margins — content should have breathing room
+    #    from canvas edges, not pressed against the border.
+    margin_score = _margin_score(elements, canvas)
+    sub_scores.append(margin_score)
+
+    # g) Alignment edges — professional layouts have elements that
+    #    share left, right, or center x-coordinates.
+    alignment_score = _alignment_edge_score(elements)
+    sub_scores.append(alignment_score)
+
     # Overlap is a multiplicative penalty: complete overlap makes the
     # layout unusable regardless of other properties.
-    # Text clipping is additive: it's a quality issue, not structural failure.
     score = sum(sub_scores) / len(sub_scores)
     score *= overlap_ratio
 
     details["layout"] = {
         "in_bounds_ratio": round(bounds_ratio, 3),
         "non_overlap_ratio": round(overlap_ratio, 3),
-        "centering": round(centering, 3),
+        "balance": round(balance, 3),
         "text_clip_ratio": round(text_clip_ratio, 3),
+        "hierarchy": round(hierarchy_score, 3),
+        "margins": round(margin_score, 3),
+        "alignment_edges": round(alignment_score, 3),
         "clipped_texts": clip_details,
     }
     return score
@@ -304,7 +361,7 @@ def _layout_score(canvas: Canvas, details: dict) -> float:
 # ── 3. Accessibility / contrast ───────────────────────────────────────────────
 
 
-def _contrast_score(canvas: Canvas, details: dict) -> float:
+def _contrast_score(canvas: Canvas, details: dict, rendered=None) -> float:
     """Check WCAG AA contrast for all text elements.
 
     For each text element we walk the z-stack downward to find the
@@ -323,15 +380,14 @@ def _contrast_score(canvas: Canvas, details: dict) -> float:
         reverse=True,
     )
 
-    # Pre-render once if any image element has a real src — this avoids
-    # rendering per text element in _find_visual_background.
-    has_real_images = any(
-        isinstance(e, ImageElement) and e.src for e in non_text
-    )
-    rendered = None
-    if has_real_images:
-        from .render import render_to_image
-        rendered = render_to_image(canvas)
+    # Pre-render if needed and not already provided
+    if rendered is None:
+        has_real_images = any(
+            isinstance(e, ImageElement) and e.src for e in non_text
+        )
+        if has_real_images:
+            from .render import render_to_image
+            rendered = render_to_image(canvas)
 
     results = []
     for te in text_elems:
@@ -424,23 +480,18 @@ def _grid_score(canvas: Canvas, details: dict) -> float:
 # ── 5. Colorfulness (Hasler & Süsstrunk, 2003) ────────────────────────────────
 
 
-def _colorfulness_score(canvas: Canvas, details: dict) -> float:
+def _colorfulness_score(canvas: Canvas, details: dict, rendered=None) -> float:
     """Score perceptual colorfulness using the Hasler & Süsstrunk metric.
 
-    The CFN metric operates on the rendered pixel array.  We compute it
-    in opponent colour space:
-        rg = R - G
-        yb = 0.5*(R + G) - B
-        CFN = sqrt(σ_rg² + σ_yb²) + 0.3 * sqrt(μ_rg² + μ_yb²)
-
-    Designs with CFN in [CFN_LOW, CFN_HIGH] receive full marks.  Values
-    outside this range are tapered linearly to 0, penalising both
-    monotone designs (too low) and garish ones (too high).
+    The CFN metric operates on the rendered pixel array.  A palette size
+    constraint penalises designs with too many distinct colours (> MAX_PALETTE_COLORS),
+    preventing chaotic rainbow layouts from exploiting high CFN.
     """
     from .render import render_to_image
 
-    img = render_to_image(canvas)
-    arr = np.array(img).astype(np.float64)
+    if rendered is None:
+        rendered = render_to_image(canvas)
+    arr = np.array(rendered).astype(np.float64)
 
     if arr.ndim < 3 or arr.shape[2] < 3:
         details["colorfulness"] = {"cfn": 0.0, "score": 0.0, "note": "Invalid image"}
@@ -460,15 +511,38 @@ def _colorfulness_score(canvas: Canvas, details: dict) -> float:
 
     # Map CFN to [0, 1] with a target range and linear taper
     if CFN_LOW <= cfn <= CFN_HIGH:
-        score = 1.0
+        cfn_score = 1.0
     elif cfn < CFN_LOW:
-        score = max(0.0, 1.0 - (CFN_LOW - cfn) / CFN_TAPER)
+        cfn_score = max(0.0, 1.0 - (CFN_LOW - cfn) / CFN_TAPER)
     else:
-        score = max(0.0, 1.0 - (cfn - CFN_HIGH) / CFN_TAPER)
+        cfn_score = max(0.0, 1.0 - (cfn - CFN_HIGH) / CFN_TAPER)
+
+    # Palette constraint: count distinct colours from element declarations
+    # (not pixel-level, which would be noisy from anti-aliasing/images).
+    palette = set()
+    for e in canvas.elements:
+        if isinstance(e, GroupElement):
+            continue
+        palette.add(e.color.upper() if e.color else "")
+        if isinstance(e, TextElement):
+            palette.add(e.text_color.upper() if e.text_color else "")
+    palette.discard("")
+    n_colors = len(palette)
+
+    if n_colors <= MAX_PALETTE_COLORS:
+        palette_score = 1.0
+    else:
+        # Gentle taper: each excess colour reduces score by 0.1
+        palette_score = max(0.0, 1.0 - 0.1 * (n_colors - MAX_PALETTE_COLORS))
+
+    score = cfn_score * palette_score
 
     details["colorfulness"] = {
         "cfn": round(cfn, 2),
         "target_range": [CFN_LOW, CFN_HIGH],
+        "palette_colors": n_colors,
+        "max_palette": MAX_PALETTE_COLORS,
+        "palette_score": round(palette_score, 3),
         "score": round(score, 4),
     }
     return score
@@ -480,18 +554,15 @@ def _colorfulness_score(canvas: Canvas, details: dict) -> float:
 def _complexity_score(canvas: Canvas, details: dict) -> float:
     """Score design complexity: element count, canvas coverage, type diversity.
 
-    This prevents trivially simple designs (e.g. one centered text element)
-    from achieving high overall scores.  Three sub-components:
-
-      a) Element count — ramp up to ELEMENT_COUNT_IDEAL, plateau to
-         ELEMENT_COUNT_MAX, then taper down to penalise clutter.
-      b) Canvas coverage — fraction of canvas area covered by content
-         elements.  Rewards designs in the [15%, 80%] range.
-      c) Type diversity — fraction of distinct content element types
-         present (text, shape, image).  Having all three → 1.0.
+    Uses union area (not sum) for coverage to prevent double-counting
+    overlapping elements.  Filters out tiny elements (< MIN_ELEMENT_AREA)
+    from the count to prevent inflating it with invisible dots.
     """
     elements = _content_elements(canvas)
-    n = len(elements)
+
+    # Filter out tiny elements from counting
+    significant = [e for e in elements if e.width * e.height >= MIN_ELEMENT_AREA]
+    n = len(significant)
 
     if n == 0:
         details["complexity"] = {
@@ -499,12 +570,15 @@ def _complexity_score(canvas: Canvas, details: dict) -> float:
             "coverage_score": 0.0,
             "type_diversity_score": 0.0,
             "content_elements": 0,
+            "filtered_tiny": len(elements) - n,
         }
         return 0.0
 
-    # a) Element count
-    if n < ELEMENT_COUNT_IDEAL:
-        count_score = n / ELEMENT_COUNT_IDEAL
+    # a) Element count — 0 for 0-1 elements, ramp from 2 to IDEAL
+    if n <= 1:
+        count_score = 0.0
+    elif n < ELEMENT_COUNT_IDEAL:
+        count_score = (n - 1) / (ELEMENT_COUNT_IDEAL - 1)
     elif n <= ELEMENT_COUNT_MAX:
         count_score = 1.0
     elif n < ELEMENT_COUNT_CLUTTER:
@@ -514,21 +588,21 @@ def _complexity_score(canvas: Canvas, details: dict) -> float:
     else:
         count_score = 0.0
 
-    # b) Canvas coverage
+    # b) Canvas coverage — UNION area to prevent double-counting overlaps
     canvas_area = canvas.width * canvas.height
-    content_area = sum(e.width * e.height for e in elements)
-    coverage = min(content_area / canvas_area, 1.0) if canvas_area > 0 else 0.0
+    union_area = _union_area(significant)
+    coverage = min(union_area / canvas_area, 1.0) if canvas_area > 0 else 0.0
 
     if COVERAGE_LOW <= coverage <= COVERAGE_HIGH:
         coverage_score = 1.0
     elif coverage < COVERAGE_LOW:
-        coverage_score = coverage / COVERAGE_LOW if COVERAGE_LOW > 0 else 0.0
+        ratio = coverage / COVERAGE_LOW if COVERAGE_LOW > 0 else 0.0
+        coverage_score = ratio ** 2
     else:
-        # Above COVERAGE_HIGH — gentle taper
         coverage_score = max(0.0, 1.0 - (coverage - COVERAGE_HIGH) / (1.0 - COVERAGE_HIGH))
 
     # c) Type diversity
-    types_present = set(e.element_type for e in elements)
+    types_present = set(e.element_type for e in significant)
     type_diversity = len(types_present) / ELEMENT_TYPE_COUNT
 
     score = (count_score + coverage_score + type_diversity) / 3.0
@@ -539,8 +613,152 @@ def _complexity_score(canvas: Canvas, details: dict) -> float:
         "type_diversity_score": round(type_diversity, 3),
         "types_present": sorted(types_present),
         "content_elements": n,
+        "filtered_tiny": len(elements) - n,
     }
     return score
+
+
+def _union_area(elements: list) -> float:
+    """Compute the union area of axis-aligned bounding boxes.
+
+    Uses a simple scanline approach: collect all x-edges, then for each
+    vertical strip compute the merged y-intervals.  This is O(n² log n)
+    but n is typically < 20 so performance is fine.
+    """
+    if not elements:
+        return 0.0
+
+    # Collect x-edges
+    x_edges = set()
+    for e in elements:
+        x_edges.add(e.x)
+        x_edges.add(e.x + e.width)
+    x_sorted = sorted(x_edges)
+
+    total = 0.0
+    for i in range(len(x_sorted) - 1):
+        x_lo, x_hi = x_sorted[i], x_sorted[i + 1]
+        strip_width = x_hi - x_lo
+        if strip_width <= 0:
+            continue
+
+        # Collect y-intervals that overlap this x-strip
+        intervals = []
+        for e in elements:
+            if e.x < x_hi and e.x + e.width > x_lo:
+                intervals.append((e.y, e.y + e.height))
+
+        # Merge overlapping y-intervals
+        intervals.sort()
+        merged_height = 0.0
+        cur_lo, cur_hi = -1e9, -1e9
+        for lo, hi in intervals:
+            if lo > cur_hi:
+                merged_height += max(0.0, cur_hi - cur_lo)
+                cur_lo, cur_hi = lo, hi
+            else:
+                cur_hi = max(cur_hi, hi)
+        merged_height += max(0.0, cur_hi - cur_lo)
+
+        total += strip_width * merged_height
+    return total
+
+
+# ── Layout refinement helpers ─────────────────────────────────────────────────
+
+
+def _visual_hierarchy(text_elems: list, canvas: Canvas) -> float:
+    """Score whether text elements follow a clear visual hierarchy.
+
+    Checks two things:
+      1. The largest text (by font_size) is in the top zone of the canvas.
+      2. Font sizes generally decrease or stay equal as y increases
+         (headline at top, body at bottom).
+    """
+    if len(text_elems) < 2:
+        return 1.0  # nothing to violate
+
+    # Sort by y position
+    sorted_by_y = sorted(text_elems, key=lambda e: e.y)
+
+    # Sub-score 1: largest text is in the top zone
+    largest = max(text_elems, key=lambda e: e.font_size)
+    top_zone = canvas.height * HIERARCHY_TOP_ZONE_FRACTION
+    prominence = 1.0 if largest.y < top_zone else max(0.0, 1.0 - (largest.y - top_zone) / canvas.height)
+
+    # Sub-score 2: monotonically non-increasing font sizes by y
+    # Count what fraction of adjacent pairs are correctly ordered.
+    correct = 0
+    for i in range(len(sorted_by_y) - 1):
+        if sorted_by_y[i].font_size >= sorted_by_y[i + 1].font_size:
+            correct += 1
+    ordering = correct / (len(sorted_by_y) - 1)
+
+    return (prominence + ordering) / 2
+
+
+def _margin_score(content_elements: list, canvas: Canvas) -> float:
+    """Score whitespace / margin quality.
+
+    Measures the minimum distance from any content element to each
+    canvas edge.  Rewards designs where content has breathing room
+    (>= MARGIN_IDEAL px from edges) and penalises those pressed
+    against the border (< MARGIN_MIN px).
+    """
+    if not content_elements:
+        return 1.0
+
+    min_left = min(e.x for e in content_elements)
+    min_top = min(e.y for e in content_elements)
+    min_right = min(canvas.width - (e.x + e.width) for e in content_elements)
+    min_bottom = min(canvas.height - (e.y + e.height) for e in content_elements)
+
+    margins = [min_left, min_top, min_right, min_bottom]
+    scores = []
+    for m in margins:
+        if m >= MARGIN_IDEAL:
+            scores.append(1.0)
+        elif m >= MARGIN_MIN:
+            scores.append((m - MARGIN_MIN) / (MARGIN_IDEAL - MARGIN_MIN))
+        else:
+            scores.append(0.0)
+
+    return sum(scores) / len(scores)
+
+
+def _alignment_edge_score(content_elements: list) -> float:
+    """Score how well elements share alignment edges.
+
+    For each element, extract left (x), right (x+w), and center_x.
+    Count how many elements share at least one alignment coordinate
+    with another element (within ALIGNMENT_TOLERANCE).  The score is
+    the fraction of elements that are aligned with at least one peer.
+    """
+    if len(content_elements) < 2:
+        return 1.0
+
+    # Collect all edge coordinates per element
+    edges = []
+    for e in content_elements:
+        edges.append((e.x, e.x + e.width, e.x + e.width / 2))
+
+    aligned_count = 0
+    for i, (l1, r1, c1) in enumerate(edges):
+        has_peer = False
+        for j, (l2, r2, c2) in enumerate(edges):
+            if i == j:
+                continue
+            if (abs(l1 - l2) <= ALIGNMENT_TOLERANCE
+                    or abs(r1 - r2) <= ALIGNMENT_TOLERANCE
+                    or abs(c1 - c2) <= ALIGNMENT_TOLERANCE
+                    or abs(l1 - c2) <= ALIGNMENT_TOLERANCE
+                    or abs(c1 - l2) <= ALIGNMENT_TOLERANCE):
+                has_peer = True
+                break
+        if has_peer:
+            aligned_count += 1
+
+    return aligned_count / len(content_elements)
 
 
 # ── Helpers ───────────────────────────────────────────────────────────────────

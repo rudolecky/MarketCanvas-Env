@@ -10,13 +10,24 @@
 
 ## Reward Function
 
-The reward combines six sub-scorers through a three-stage pipeline: weighted sum → critical failure multiplier → power curve → mapping to [-1, 1]. Weights: 25% constraint, 15% layout, 15% contrast, 5% grid, 10% colorfulness, 30% complexity. Scorers with weight 0 are skipped.
+The reward combines six sub-scorers through a pipeline: weighted sum → critical failure multiplier → normalised sigmoid → clamped mapping to [-1, 1]. Weights: 25% constraint, 15% layout, 15% contrast, 5% grid, 10% colorfulness, 30% complexity. Scorers with weight 0 are skipped.
 
-**Constraint satisfaction** parses the prompt for required elements (headlines, buttons, specific colours, images) via keyword matching and checks presence. **Layout quality** averages in-bounds ratio, centering, and text clipping (continuous — measures what fraction of rendered text fits via PIL `textbbox`), then multiplies by the overlap ratio — complete overlap crashes layout to 0. **WCAG contrast** walks the z-stack to find each text element's actual visual background and scores quadratically: `(ratio/threshold)²`. **Grid/spacing** rewards alignment to a 20px grid and uniform vertical gaps. **Colorfulness** uses the Hasler & Süsstrunk CFN metric on the rendered image, targeting a [15, 90] range with linear taper. **Design complexity** (highest weight) scores element count (ramp to 1.0 at 4 elements, plateau to 10), canvas coverage (target 20–80%), and type diversity (text + shape + image = 1.0) — this prevents the single-element-in-the-center exploit.
+**Potential-based reward shaping.** Rather than sparse terminal-only reward, the quality score acts as a potential function Φ(s). At every step the agent receives Φ(s') - Φ(s) - step_penalty (0.01 per action). This is potential-based shaping (Ng et al., 1999) — it preserves the optimal policy while providing dense signal. The step penalty discourages action spamming.
 
-After the weighted sum, a *critical failure multiplier* checks the minimum of constraint, layout, and contrast against a threshold of 0.4; below this, the score is penalised quadratically. A *power curve* (exponent 1.8) then compresses the result so mediocre designs score near zero and only excellent ones achieve positive rewards.
+**Constraint satisfaction** parses the prompt for required elements via keyword matching. 
+**Layout quality** averages seven sub-scores (in-bounds, center-of-mass balance, text clipping, visual hierarchy, whitespace margins, alignment edges) then multiplied by the overlap ratio. Center of mass uses area-weighted CoM distance from canvas center — this allows intentional asymmetric layouts while penalising lopsided designs. Hierarchy checks font sizes decrease by y-position. Margins penalise content < 10px from edges. Alignment edges reward shared left/right/center x-coordinates. Overlap is multiplicative. 
+**WCAG contrast** walks the z-stack, sampling actual rendered pixels when text overlays real images, and scores quadratically: (ratio/threshold)². 
+**Grid/spacing** rewards alignment to a 20px grid. 
+**Colorfulness** uses the Hasler & Süsstrunk CFN metric with a palette constraint (> 6 distinct colours penalised) to prevent rainbow chaos. 
+**Design complexity** scores element count (minimum area filter of 400px² to prevent tiny-element inflation), union area coverage (scanline algorithm, prevents double-counting from stacked rectangles), and type diversity.
 
-**Reward hacking vulnerabilities:** (1) Constraint gaming with minimal elements — mitigated by complexity scorer but an LLM-as-judge would be more robust. (2) Grid snap tolerance is generous (10px on 20px grid). (3) An agent could add many random elements for complexity without quality — overlap and contrast scorers partially gate this. (4) Template submit-immediately loophole — a minimum edit-distance check would close it. In production, the heuristic reward would serve as shaping alongside an LLM-as-judge for terminal evaluation. Future neural extensions (NIMA for aesthetic quality, saliency maps for attention alignment) would improve human preference alignment but require model dependencies incompatible with a lightweight submission.
+After the weighted sum, a *critical failure multiplier* penalises structural scores below 0.4. A *normalised sigmoid* (steepness=10, midpoint=0.5) then maps the result — unlike a power curve, sigmoid preserves gradient signal at both extremes rather than crushing low scores to flat zero. The output is clamped to [-1, 1] against floating-point drift.
+
+**Reward hacking mitigations built in:** union area prevents overlap-based coverage inflation, minimum area filter blocks tiny-element count inflation, palette constraint prevents rainbow CFN exploitation, step penalty discourages spamming, center of mass prevents naive centering exploits. 
+
+**Remaining vulnerabilities:** 
+- constraint gaming with minimal content (LLM-as-judge would fix)
+- template submit-immediately (edit-distance check would fix).
 
 ## MCP API Tooling
 
